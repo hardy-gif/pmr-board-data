@@ -77,7 +77,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}dialog label{display:block;font-size
   <h3 style="margin:0">Settings</h3>
   <div class="hint">Saved only in this browser on this device. Nothing here goes into the page files.</div>
   <label for="sUrl">Answer link (webhook URL)</label>
-  <input id="sUrl" type="url" placeholder="https://api2.cursor.sh/automations/webhook/..." autocomplete="off">
+  <input id="sUrl" type="url" placeholder="https://pmr-desk-answers.netlify.app/answers" autocomplete="off">
+  <div class="hint">Leave as is. Old api2.cursor.sh links are switched to this one automatically.</div>
   <label for="sKey">Sender key</label>
   <input id="sKey" type="password" placeholder="Paste the key, or the whole copied header line" autocomplete="off">
   <div class="hint">You can paste just the key, or the full line like "Authorization: Bearer ...".</div>
@@ -92,6 +93,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}dialog label{display:block;font-size
 "use strict";
 const $ = (id) => document.getElementById(id);
 const LS_SET = "deskapp.settings.v1";
+const RELAY = "https://pmr-desk-answers.netlify.app/answers";
+function sendTarget(u) { u = (u || "").trim(); return (!u || /^https:\/\/api2\.cursor\.sh\/automations\/webhook\//i.test(u)) ? RELAY : u; }
 let DATA = null, PEND = {}, LS_PEND = "";
 const enc = new TextEncoder(), dec = new TextDecoder();
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -264,7 +267,7 @@ function authHeader(s) {
 $("btnSend").onclick = async () => {
   const list = pending(); if (!list.length) return;
   const s = getSettings();
-  if (!s.url || !s.key) { setMsg("Add the answer link and sender key in Settings first, or use Copy answers.", "bad"); $("dlg").showModal(); fillSettings(); return; }
+  if (!s.key) { setMsg("Add the sender key in Settings first.", "bad"); $("dlg").showModal(); fillSettings(); return; }
   const payload = { sent_at: new Date().toISOString(), desk_date: DATA.date,
     answers: list.map(([id, p]) => ({ id, label: p.label, answer: p.answer, note: p.note || "" })),
     context: "Desk answers from the Desk app (test):\n" + plainText(list) };
@@ -272,7 +275,7 @@ $("btnSend").onclick = async () => {
   $("btnSend").disabled = true; setMsg("Sending...");
   const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch(s.url, { method: "POST", headers: { "Content-Type": "application/json", [hn]: hv }, body: JSON.stringify(payload), signal: ctl.signal, mode: "cors", credentials: "omit" });
+    const r = await fetch(sendTarget(s.url), { method: "POST", headers: { "Content-Type": "application/json", [hn]: hv }, body: JSON.stringify(payload), signal: ctl.signal, mode: "cors", credentials: "omit" });
     clearTimeout(to);
     if (!r.ok) { let t = ""; try { t = (await r.text()).slice(0, 300); } catch (_) {} throw Object.assign(new Error("The answer service said " + r.status + (t ? ": " + t : "")), { http: r.status }); }
     markSent(list.map(([id]) => id));
@@ -281,13 +284,13 @@ $("btnSend").onclick = async () => {
     clearTimeout(to);
     let why = e.name === "AbortError" ? "No reply from the answer service after 20 seconds." :
       e.http ? e.message + (e.http === 401 ? "\nCheck the sender key in Settings." : "") :
-      "Your browser blocked the send. The answer service does not accept requests sent straight from this page (a browser safety rule), or the link is wrong.";
-    setMsg(why + "\nYour answers are still saved here. Use Copy answers and paste them into chat.", "bad");
+      "Could not reach the answer service. Check your connection and tap Send again.";
+    setMsg(why + "\nYour answers are still saved here and will go with the next Send.", "bad");
     $("msg").append(el("br"), el("button", { type: "button", style: "margin-top:6px;width:100%", onclick: copyAnswers }, "Copy answers"));
   } finally { updBar(); }
 };
 
-function fillSettings() { const s = getSettings(); $("sUrl").value = s.url || ""; $("sKey").value = s.key || ""; $("sHdr").value = s.hdr || "Authorization"; }
+function fillSettings() { const s = getSettings(); $("sUrl").value = sendTarget(s.url); $("sKey").value = s.key || ""; $("sHdr").value = s.hdr || "Authorization"; }
 $("btnSettings").onclick = () => { fillSettings(); $("dlg").showModal(); };
 $("sCancel").onclick = () => $("dlg").close();
 $("sClear").onclick = () => { localStorage.removeItem(LS_SET); fillSettings(); setMsg("Settings cleared."); $("dlg").close(); };
