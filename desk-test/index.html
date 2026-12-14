@@ -37,6 +37,9 @@ a.open{font-size:13px;color:var(--acc);text-decoration:none;margin-left:auto}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.acts button{flex:1 1 auto;min-width:64px;padding:7px 8px}
 .acts button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .nrow{margin-top:8px}.nrow input{font-size:15px;padding:8px 10px}
+.snz{margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.snz label{font-size:14px;font-weight:600}
+.snz input[type=date]{-webkit-appearance:none;appearance:none;font-size:16px;min-height:42px;padding:8px 10px;width:auto;flex:1 1 160px;max-width:240px;display:block}
+.snz input[type=date]::-webkit-date-and-time-value{text-align:left}.snz .when{flex:1 1 100%;font-size:13px;color:var(--warn)}
 .state{font-size:12px;margin-top:6px}.state.p{color:var(--warn)}.state.s{color:var(--ok)}
 .bar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--panel);border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
 .bar .in{max-width:760px;margin:0 auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}.bar .lbl{flex:1 1 100%;font-size:14px;color:var(--mut)}
@@ -141,6 +144,12 @@ function el(tag, attrs, ...kids) {
 }
 const short = (s, n) => (s.length > n ? s.slice(0, n - 3).trimEnd() + "..." : s);
 const labelOf = (it) => short((it.company ? it.company + ": " : "") + it.title, 90);
+const pad2 = (n) => String(n).padStart(2, "0");
+const ymd = (d) => d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+const plusDays = (n) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return ymd(d); };
+const okDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "") && !isNaN(new Date(s + "T12:00:00"));
+function snoozeUntil(p) { const v = p && p.until; return okDate(v) && v >= plusDays(1) ? v : plusDays(7); }
+function niceDate(s) { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }).replace(",", ""); }
 
 function itemNode(it) {
   const p = PEND[it.id];
@@ -162,6 +171,14 @@ function itemNode(it) {
     acts.append(el("button", { type: "button", class: on ? "on" : "", onclick: () => setAnswer(it, a.toLowerCase()) }, a));
   }
   node.append(acts);
+  if (p && p.answer === "snooze") {
+    const u = snoozeUntil(p), did = "snz-" + it.id.replace(/[^A-Za-z0-9_-]/g, "_");
+    const di = el("input", { type: "date", id: did, value: u, min: plusDays(1), "aria-label": "Snooze until" });
+    di.value = u;
+    const when = el("div", { class: "when" }, "Snoozed until " + niceDate(u));
+    di.addEventListener("change", () => setUntil(it, di, when));
+    node.append(el("div", { class: "snz" }, el("label", { for: did }, "Snooze until"), di, when));
+  }
   const inp = el("input", { type: "text", placeholder: it.notePh || "Note (optional)", enterkeyhint: "done" });
   inp.value = (p && p.note) || "";
   inp.addEventListener("change", () => setNote(it, inp.value));
@@ -179,8 +196,20 @@ function refreshItem(it) {
 function setAnswer(it, a) {
   const p = PEND[it.id];
   if (p && p.answer === a && p.status !== "sent") { if (p.note) { p.answer = "note"; } else delete PEND[it.id]; }
-  else PEND[it.id] = { answer: a, note: (p && p.note) || "", label: labelOf(it), status: "pending" };
+  else {
+    PEND[it.id] = { answer: a, note: (p && p.note) || "", label: labelOf(it), status: "pending" };
+    if (a === "snooze") PEND[it.id].until = snoozeUntil(p);
+  }
   savePend(); refreshItem(it);
+}
+function setUntil(it, di, when) {
+  const p = PEND[it.id]; if (!p || p.answer !== "snooze") return;
+  const v = di.value, wasSent = p.status === "sent";
+  p.until = okDate(v) && v >= plusDays(1) ? v : plusDays(7);
+  if (di.value !== p.until) di.value = p.until;
+  when.textContent = "Snoozed until " + niceDate(p.until);
+  p.status = "pending"; savePend();
+  if (wasSent) refreshItem(it); else updBar();
 }
 function setNote(it, v) {
   v = v.trim(); const p = PEND[it.id];
@@ -231,7 +260,7 @@ function updBar() {
 }
 function plainText(list) {
   return list.map(([id, p]) => {
-    let t = id + " " + (p.answer === "note" ? "note" : p.answer) + " (" + p.label + ")";
+    let t = id + " " + (p.answer === "note" ? "note" : p.answer) + (p.answer === "snooze" ? " until " + snoozeUntil(p) : "") + " (" + p.label + ")";
     if (p.note) t += ", note: " + p.note;
     return t + ".";
   }).join("\n");
@@ -269,7 +298,7 @@ $("btnSend").onclick = async () => {
   const s = getSettings();
   if (!s.key) { setMsg("Add the sender key in Settings first.", "bad"); $("dlg").showModal(); fillSettings(); return; }
   const payload = { sent_at: new Date().toISOString(), desk_date: DATA.date,
-    answers: list.map(([id, p]) => ({ id, label: p.label, answer: p.answer, note: p.note || "" })),
+    answers: list.map(([id, p]) => Object.assign({ id, label: p.label, answer: p.answer, note: p.note || "" }, p.answer === "snooze" ? { until: snoozeUntil(p) } : {})),
     context: "Desk answers from the Desk app (test):\n" + plainText(list) };
   const [hn, hv] = authHeader(s);
   $("btnSend").disabled = true; setMsg("Sending...");
